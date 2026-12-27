@@ -31,6 +31,11 @@ jobs:
           "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "ndk;25.2.9519653" "cmake;3.22.1"
           echo "sdk.dir=$SDK_DIR" > local.properties
 
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
       - name: Clone realsenseai/librealsense
         run: |
           git clone --depth 1 --branch "${LRS_TAG}" https://github.com/realsenseai/librealsense.git lrs-src
@@ -40,19 +45,15 @@ jobs:
         run: |
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           echo "sdk.dir=$SDK_DIR" > local.properties
-          chmod +x gradlew
-          ./gradlew :librealsense:assembleRelease --no-daemon
-          ./gradlew :camera:assembleDebug --no-daemon || echo "::warning::Official RS Camera build failed; continuing with custom app."
+          cat gradle/wrapper/gradle-wrapper.properties || true
+          cat settings.gradle || true
+          gradle :librealsense:assembleRelease --no-daemon
+          gradle :camera:assembleDebug --no-daemon || echo "::warning::Official RS Camera build failed; continuing with custom app."
 
       - name: Copy compiled AAR into RealSenseCallStudio
         run: |
           mkdir -p app/libs
           cp lrs-src/wrappers/android/librealsense/build/outputs/aar/*.aar app/libs/librealsense.aar
-
-      - name: Setup Gradle 8.9
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.9"
 
       - name: Build RealSenseCallStudio Debug APK
         run: |
