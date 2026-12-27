@@ -36,23 +36,30 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
+      - name: Cache compiled librealsense.aar
+        id: cache-aar
+        uses: actions/cache@v4
+        with:
+          path: app/libs/librealsense.aar
+          key: librealsense-aar-${{ env.LRS_TAG }}-ndk28-ubuntu2404
+
       - name: Clone realsenseai/librealsense
+        if: steps.cache-aar.outputs.cache-hit != 'true'
         run: |
           git clone --depth 1 --branch "${LRS_TAG}" https://github.com/realsenseai/librealsense.git lrs-src
 
       - name: Build librealsense.aar (isolated from :tools:camera)
+        if: steps.cache-aar.outputs.cache-hit != 'true'
         working-directory: lrs-src/wrappers/android
         run: |
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           echo "sdk.dir=$SDK_DIR" > local.properties
-          echo "=== tools/camera/build.gradle lines 30-65 (for reference) ==="
-          nl -ba tools/camera/build.gradle | sed -n '30,65p' || true
           cp settings.gradle settings.gradle.bak
           sed -i -E '/^[[:space:]]*include[[:space:]]+/{/:librealsense/! s|^|// |;}' settings.gradle
-          grep "include " settings.gradle || true
           gradle :librealsense:assembleRelease --no-daemon
 
       - name: Copy compiled AAR into RealSenseCallStudio
+        if: steps.cache-aar.outputs.cache-hit != 'true'
         run: |
           mkdir -p app/libs
           cp lrs-src/wrappers/android/librealsense/build/outputs/aar/*.aar app/libs/librealsense.aar
@@ -68,7 +75,15 @@ jobs:
           name: RealSenseCallStudio-debug-apk
           path: app/build/outputs/apk/debug/*.apk
 
+      - name: Upload compiled librealsense.aar
+        uses: actions/upload-artifact@v4
+        with:
+          name: librealsense-aar
+          if-no-files-found: ignore
+          path: app/libs/librealsense.aar
+
       - name: Build Official RealSense Example APKs (optional)
+        if: steps.cache-aar.outputs.cache-hit != 'true'
         continue-on-error: true
         working-directory: lrs-src/wrappers/android
         run: |
@@ -77,6 +92,7 @@ jobs:
           gradle :examples:capture:assembleDebug :examples:sensor:assembleDebug --no-daemon
 
       - name: Upload Official Example APKs (if built)
+        if: steps.cache-aar.outputs.cache-hit != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: realsense-official-examples-apks

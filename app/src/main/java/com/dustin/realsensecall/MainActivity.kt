@@ -135,7 +135,8 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnPalette).setOnClickListener {
             colorSchemeIndex = (colorSchemeIndex + 1f) % 9f
-            colorizer?.let { c ->
+            val c = colorizer
+            if (c != null) {
                 try {
                     if (c.supports(Option.COLOR_SCHEME)) {
                         c.setValue(Option.COLOR_SCHEME, colorSchemeIndex)
