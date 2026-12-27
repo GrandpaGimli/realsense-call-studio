@@ -1,14 +1,18 @@
 package com.dustin.realsensecall
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -21,10 +25,13 @@ import com.intel.realsense.librealsense.DeviceListener
 import com.intel.realsense.librealsense.GLRsSurfaceView
 import com.intel.realsense.librealsense.Option
 import com.intel.realsense.librealsense.Pipeline
+import com.intel.realsense.librealsense.PipelineProfile
 import com.intel.realsense.librealsense.RsContext
 import com.intel.realsense.librealsense.StreamFormat
 import com.intel.realsense.librealsense.StreamType
 import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -34,6 +41,7 @@ class MainActivity : AppCompatActivity() {
     private companion object {
         const val TAG = "RealSenseCallStudio"
         const val REQ_CAMERA = 100
+        const val CRASH_LOG = "last_crash.txt"
     }
 
     private enum class LensMode(val label: String) {
@@ -59,12 +67,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnEmitter: Button
     private lateinit var btnRecord: Button
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var rsContext: RsContext? = null
     private var pipeline: Pipeline? = null
     private var colorizer: Colorizer? = null
 
     @Volatile
     private var isStreaming = false
+    @Volatile
+    private var pendingEmitterUpdate: Boolean? = null
     private var streamingThread: Thread? = null
     private var controlsVisible = true
 
@@ -77,21 +88,24 @@ class MainActivity : AppCompatActivity() {
 
     private val deviceListener = object : DeviceListener {
         override fun onDeviceAttach() {
-            startStream()
+            mainHandler.postDelayed({
+                if (!isFinishing && !isDestroyed) startStream()
+            }, 400L)
         }
 
         override fun onDeviceDetach() {
             isRecording = false
-            runOnUiThread {
+            mainHandler.post {
                 btnRecord.text = "Rec .bag"
                 updateHud()
             }
             stopStream()
-            showStatus("RealSense disconnected — check USB 3.0 cable / power")
+            showStatus("RealSense disconnected — plug in D435i")
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installCrashHandler()
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(R.layout.activity_main)
@@ -104,10 +118,9 @@ class MainActivity : AppCompatActivity() {
         btnEmitter = findViewById(R.id.btnEmitter)
         btnRecord = findViewById(R.id.btnRecord)
 
-        // Single tap hides every overlay for borderless Messenger/Meet screen sharing
         glSurfaceView.setOnClickListener { toggleCleanCallView() }
-
         bindControls()
+        showPreviousCrashIfAny()
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED
@@ -115,6 +128,40 @@ class MainActivity : AppCompatActivity() {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), REQ_CAMERA)
         } else {
             initRealSense()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (rsContext != null && !isStreaming) {
+            mainHandler.postDelayed({ startStream() }, 300L)
+        }
+    }
+
+    private fun installCrashHandler() {
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val sw = StringWriter()
+                throwable.printStackTrace(PrintWriter(sw))
+                File(filesDir, CRASH_LOG).writeText("Thread: ${thread.name}\n\n$sw")
+            } catch (_: Exception) {
+            }
+            defaultHandler?.uncaughtException(thread, throwable)
+        }
+    }
+
+    private fun showPreviousCrashIfAny() {
+        val f = File(filesDir, CRASH_LOG)
+        if (f.exists()) {
+            val text = f.readText()
+            f.delete()
+            AlertDialog.Builder(this)
+                .setTitle("Previous Crash Log")
+                .setMessage(text.take(3500))
+                .setPositiveButton("OK", null)
+                .show()
         }
     }
 
@@ -129,7 +176,7 @@ class MainActivity : AppCompatActivity() {
         btnEmitter.setOnClickListener {
             emitterEnabled = !emitterEnabled
             btnEmitter.text = if (emitterEnabled) "Emitter: ON" else "Emitter: OFF"
-            applyEmitterState(emitterEnabled)
+            pendingEmitterUpdate = emitterEnabled
             updateHud()
         }
 
@@ -157,7 +204,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnRecord.setOnClickListener { toggleRecording() }
-
         updateHud()
     }
 
@@ -188,28 +234,24 @@ class MainActivity : AppCompatActivity() {
         restartStream()
     }
 
-    private fun applyEmitterState(enabled: Boolean) {
-        Thread {
+    private fun applyEmitterOnProfile(profile: PipelineProfile?, enabled: Boolean) {
+        val dev = profile?.device ?: return
+        try {
+            val sensors = dev.querySensors()
             try {
-                rsContext?.queryDevices()?.use { devices ->
-                    if (devices.deviceCount == 0) return@use
-                    devices.createDevice(0).use { dev ->
-                        val sensors = dev.querySensors()
-                        try {
-                            for (sensor in sensors) {
-                                if (sensor.supports(Option.EMITTER_ENABLED)) {
-                                    sensor.setValue(Option.EMITTER_ENABLED, if (enabled) 1f else 0f)
-                                }
-                            }
-                        } finally {
-                            sensors.forEach { it.close() }
-                        }
+                for (sensor in sensors) {
+                    if (sensor.supports(Option.EMITTER_ENABLED)) {
+                        sensor.setValue(Option.EMITTER_ENABLED, if (enabled) 1f else 0f)
                     }
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Emitter toggle failed: ${e.message}")
+            } finally {
+                sensors.forEach { it.close() }
             }
-        }.start()
+        } catch (e: Exception) {
+            Log.w(TAG, "Emitter toggle failed: ${e.message}")
+        } finally {
+            dev.close()
+        }
     }
 
     private fun updateHud() {
@@ -232,18 +274,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun initRealSense() {
-        RsContext.init(applicationContext)
-        rsContext = RsContext().apply {
-            setDevicesChangedCallback(deviceListener)
-        }
-        colorizer = Colorizer()
-        pipeline = Pipeline()
+        if (rsContext != null) return
+        try {
+            RsContext.init(applicationContext)
+            rsContext = RsContext().apply {
+                setDevicesChangedCallback(deviceListener)
+            }
+            colorizer = Colorizer()
+            pipeline = Pipeline()
 
-        val count = rsContext?.queryDevices()?.use { it.deviceCount } ?: 0
-        if (count > 0) {
-            startStream()
-        } else {
-            showStatus("Plug in your RealSense D435i via USB 3.0...")
+            val count = rsContext?.queryDevices()?.use { it.deviceCount } ?: 0
+            if (count > 0) {
+                mainHandler.postDelayed({ startStream() }, 400L)
+            } else {
+                showStatus("Plug in your RealSense D435i via USB 3.0...")
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "Init error", e)
+            showStatus("Init error: ${e.message}")
         }
     }
 
@@ -267,8 +315,6 @@ class MainActivity : AppCompatActivity() {
                 cfg.enableStream(StreamType.INFRARED, 2, res.w, res.h, StreamFormat.Y8, res.fps)
             }
         }
-        // Note: if your cloned librealsense tag's Java wrapper omits enableRecordToFile,
-        // remove this block and use wrappers/android/examples/recording instead.
         if (bagPath != null) {
             cfg.enableRecordToFile(bagPath)
         }
@@ -282,28 +328,34 @@ class MainActivity : AppCompatActivity() {
         isStreaming = true
 
         streamingThread = Thread {
+            var activeProfile: PipelineProfile? = null
             try {
                 val bag = if (isRecording) currentBagPath else null
-                try {
+                activeProfile = try {
                     buildConfig(currentLens, currentRes, useAnyColorFormat = false, bagPath = bag).use { cfg ->
-                        pipe.start(cfg).close()
+                        pipe.start(cfg)
                     }
                 } catch (e: Exception) {
-                    Log.w(TAG, "Primary profile failed (${e.message}), retrying Auto negotiation...")
-                    runOnUiThread {
+                    Log.w(TAG, "Primary profile failed (${e.message}), retrying Auto...")
+                    mainHandler.post {
                         currentRes = ResPreset.AUTO
                         btnRes.text = "Res: Auto"
                         updateHud()
                     }
                     buildConfig(currentLens, ResPreset.AUTO, useAnyColorFormat = true, bagPath = bag).use { fallback ->
-                        pipe.start(fallback).close()
+                        pipe.start(fallback)
                     }
                 }
 
-                applyEmitterState(emitterEnabled)
+                applyEmitterOnProfile(activeProfile, emitterEnabled)
+                pendingEmitterUpdate = null
                 showStatus(null)
 
                 while (isStreaming && !Thread.currentThread().isInterrupted) {
+                    pendingEmitterUpdate?.let { desired ->
+                        pendingEmitterUpdate = null
+                        applyEmitterOnProfile(activeProfile, desired)
+                    }
                     pipe.waitForFrames().use { frames ->
                         if (currentLens == LensMode.DEPTH || currentLens == LensMode.QUAD) {
                             colorizer?.process(frames)?.use { processed ->
@@ -314,11 +366,15 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Streaming error: ${e.message}")
-                showStatus("Stream error: ${e.message ?: "check USB 3.0 cable/power"}")
+            } catch (e: Throwable) {
+                Log.e(TAG, "Streaming error: ${e.message}", e)
+                showStatus("Stream error: ${e.message ?: "check USB 3.0 cable"}")
             } finally {
                 isStreaming = false
+                try {
+                    activeProfile?.close()
+                } catch (_: Exception) {
+                }
                 try {
                     pipe.stop()
                 } catch (_: Exception) {
@@ -332,21 +388,30 @@ class MainActivity : AppCompatActivity() {
         isStreaming = false
         streamingThread?.interrupt()
         try {
-            streamingThread?.join(1000)
+            streamingThread?.join(1500)
         } catch (_: InterruptedException) {
         }
         streamingThread = null
-        glSurfaceView.clear()
+        mainHandler.post {
+            try {
+                glSurfaceView.clear()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun restartStream() {
         stopStream()
-        val count = rsContext?.queryDevices()?.use { it.deviceCount } ?: 0
+        val count = try {
+            rsContext?.queryDevices()?.use { it.deviceCount } ?: 0
+        } catch (_: Exception) {
+            0
+        }
         if (count > 0) startStream()
     }
 
     private fun showStatus(message: String?) {
-        runOnUiThread {
+        mainHandler.post {
             if (message == null) {
                 statusText.visibility = View.GONE
             } else {
@@ -374,7 +439,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (rsContext != null) restartStream()
+        if (rsContext != null && !isStreaming) restartStream()
     }
 
     override fun onPause() {
@@ -388,10 +453,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         stopStream()
-        colorizer?.close()
-        pipeline?.close()
-        rsContext?.close()
-        glSurfaceView.close()
+        try { colorizer?.close() } catch (_: Exception) {}
+        try { pipeline?.close() } catch (_: Exception) {}
+        try { rsContext?.close() } catch (_: Exception) {}
+        try { glSurfaceView.close() } catch (_: Exception) {}
         super.onDestroy()
     }
 }
