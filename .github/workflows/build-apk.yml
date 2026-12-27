@@ -1,0 +1,72 @@
+name: Build RealSense Android APKs
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    env:
+      # Fallback if NDK/CMake hits an issue: v2.56.3
+      LRS_TAG: v2.57.2
+
+    steps:
+      - name: Checkout RealSenseCallStudio
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Accept Android SDK licenses & install required tools
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "ndk;25.2.9519653" "cmake;3.22.1"
+          echo "sdk.dir=$SDK_DIR" > local.properties
+
+      - name: Clone realsenseai/librealsense
+        run: |
+          git clone --depth 1 --branch "${LRS_TAG}" https://github.com/realsenseai/librealsense.git lrs-src
+
+      - name: Build librealsense.aar & Official RS Camera APK
+        working-directory: lrs-src/wrappers/android
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "sdk.dir=$SDK_DIR" > local.properties
+          chmod +x gradlew
+          ./gradlew :librealsense:assembleRelease --no-daemon
+          ./gradlew :camera:assembleDebug --no-daemon || echo "::warning::Official RS Camera build failed; continuing with custom app."
+
+      - name: Copy compiled AAR into RealSenseCallStudio
+        run: |
+          mkdir -p app/libs
+          cp lrs-src/wrappers/android/librealsense/build/outputs/aar/*.aar app/libs/librealsense.aar
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build RealSenseCallStudio Debug APK
+        run: |
+          gradle assembleDebug --no-daemon
+
+      - name: Upload RealSenseCallStudio APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: RealSenseCallStudio-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+
+      - name: Upload Official RS Camera APK (if built)
+        uses: actions/upload-artifact@v4
+        with:
+          name: rs-camera-official-apk
+          if-no-files-found: ignore
+          path: lrs-src/wrappers/android/tools/camera/build/outputs/apk/debug/*.apk

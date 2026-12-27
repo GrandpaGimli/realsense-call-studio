@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Intel Corporation USB Vendor ID (0x8086 = 32902) matches RealSense D400 series -->
+    <usb-device vendor-id="32902" />
+</resources>
