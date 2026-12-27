@@ -31,10 +31,10 @@ jobs:
           "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "ndk;25.2.9519653" "cmake;3.22.1"
           echo "sdk.dir=$SDK_DIR" > local.properties
 
-      - name: Setup Gradle 8.9
+      - name: Setup Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.9"
+          gradle-version: "8.11.1"
 
       - name: Clone realsenseai/librealsense
         run: |
@@ -45,10 +45,8 @@ jobs:
         run: |
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           echo "sdk.dir=$SDK_DIR" > local.properties
-          cat gradle/wrapper/gradle-wrapper.properties || true
-          cat settings.gradle || true
           gradle :librealsense:assembleRelease --no-daemon
-          gradle :camera:assembleDebug --no-daemon || echo "::warning::Official RS Camera build failed; continuing with custom app."
+          gradle :tools:camera:assembleDebug --no-daemon || echo "::warning::Official RS Camera build failed; continuing with custom app."
 
       - name: Copy compiled AAR into RealSenseCallStudio
         run: |
