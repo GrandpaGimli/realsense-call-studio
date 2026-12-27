@@ -28,7 +28,7 @@ jobs:
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "ndk;25.2.9519653" "cmake;3.22.1"
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "ndk;28.0.13004108" "cmake;3.22.1"
           echo "sdk.dir=$SDK_DIR" > local.properties
 
       - name: Setup Gradle 8.11.1
@@ -40,18 +40,23 @@ jobs:
         run: |
           git clone --depth 1 --branch "${LRS_TAG}" https://github.com/realsenseai/librealsense.git lrs-src
 
-      - name: Build librealsense.aar & Official RS Camera APK
+      - name: Build librealsense.aar (isolated from :tools:camera)
         working-directory: lrs-src/wrappers/android
         run: |
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           echo "sdk.dir=$SDK_DIR" > local.properties
+          echo "=== tools/camera/build.gradle lines 30-65 (for reference) ==="
+          nl -ba tools/camera/build.gradle | sed -n '30,65p' || true
+          cp settings.gradle settings.gradle.bak
+          sed -i -E '/^[[:space:]]*include[[:space:]]+/{/:librealsense/! s|^|// |;}' settings.gradle
+          grep "include " settings.gradle || true
           gradle :librealsense:assembleRelease --no-daemon
-          gradle :tools:camera:assembleDebug --no-daemon || echo "::warning::Official RS Camera build failed; continuing with custom app."
 
       - name: Copy compiled AAR into RealSenseCallStudio
         run: |
           mkdir -p app/libs
           cp lrs-src/wrappers/android/librealsense/build/outputs/aar/*.aar app/libs/librealsense.aar
+          ls -lh app/libs/
 
       - name: Build RealSenseCallStudio Debug APK
         run: |
@@ -63,9 +68,17 @@ jobs:
           name: RealSenseCallStudio-debug-apk
           path: app/build/outputs/apk/debug/*.apk
 
-      - name: Upload Official RS Camera APK (if built)
+      - name: Build Official RealSense Example APKs (optional)
+        continue-on-error: true
+        working-directory: lrs-src/wrappers/android
+        run: |
+          cp settings.gradle.bak settings.gradle
+          sed -i -E '/:tools:camera/ s|^|// |' settings.gradle
+          gradle :examples:capture:assembleDebug :examples:sensor:assembleDebug --no-daemon
+
+      - name: Upload Official Example APKs (if built)
         uses: actions/upload-artifact@v4
         with:
-          name: rs-camera-official-apk
+          name: realsense-official-examples-apks
           if-no-files-found: ignore
-          path: lrs-src/wrappers/android/tools/camera/build/outputs/apk/debug/*.apk
+          path: lrs-src/wrappers/android/examples/*/build/outputs/apk/debug/*.apk
